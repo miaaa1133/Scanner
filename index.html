@@ -1,34 +1,91 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Scan Barcode</title>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Calorie Counter</title><meta name="apple-mobile-web-app-capable" content="yes">
 <style>
-body{margin:0;background:#151827;color:#fff;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:env(safe-area-inset-top) 1rem 2rem}
-.view{position:relative;height:60vh;overflow:hidden;border-radius:1rem;background:#000}video{width:100%;height:100%;object-fit:cover}
+body{margin:0;background:#151827;color:#fff;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:env(safe-area-inset-top) 1rem calc(6rem + env(safe-area-inset-bottom))}
+.view{position:relative;height:45vh;overflow:hidden;border-radius:1rem;background:#000}video{width:100%;height:100%;object-fit:cover}
 .frame{position:absolute;inset:25% 10%;border:3px solid #fff;border-radius:1rem;box-shadow:0 0 0 100vmax #0007}
 button,input{font:inherit;padding:.8rem 1rem;border-radius:2rem;border:0;margin:.3rem}button{background:#fff;color:#151827;font-weight:700}
+[hidden]{display:none!important}.card{background:#22273b;border-radius:1rem;padding:1rem;margin:.8rem auto;max-width:30rem;text-align:left}
+label{display:block;margin:.5rem 0}.card input,select{box-sizing:border-box;width:100%;margin:0;border-radius:.6rem;font:inherit;padding:.6rem;border:0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem}ul{list-style:none;padding:0;margin:0}li{display:flex;gap:.5rem;align-items:center;border-top:1px solid #3a4160;padding:.3rem 0}li span{flex:1}
+li button,.row button{padding:.4rem .8rem}#left{font-size:3rem;font-weight:800;text-align:center}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#22273b;padding-bottom:env(safe-area-inset-bottom)}nav button{flex:1;background:none;color:#fff;border-radius:0;margin:0}nav button.on{color:#7db1ff}
 </style></head><body>
+<section id="diary">
+<div class="row"><button id="prev">‹</button><h2 id="date">Today</h2><button id="next">›</button></div>
+<div class="card"><div id="left">–</div><p id="sum" style="text-align:center"></p><p id="macros" style="text-align:center"></p></div>
+<div id="meals"></div>
+<form id="goalf" class="card"><label>My daily calorie goal<input id="goal" type="number" inputmode="numeric" min="1" max="20000" required></label><button>Save goal</button></form>
+</section>
+<section id="scanTab" hidden>
 <h2>Scan Barcode</h2>
 <div class="view"><video id="video" playsinline muted></video><div class="frame"></div></div>
 <p id="msg" role="status">Tap Start, then place the barcode in the frame.</p>
-<div id="out"></div>
 <button id="start">Start</button><button id="flash">Flash</button>
 <form id="typed"><input id="num" inputmode="numeric" pattern="[0-9]{8,14}" placeholder="Type barcode" required><button>Look up</button></form>
+<button id="manual">Enter food by hand</button>
+<form id="add" class="card" hidden>
+<label>Food<input id="name" required maxlength="80"></label>
+<p id="per"></p>
+<label>Calories<input id="cals" type="number" inputmode="decimal" min="0" max="10000" step="any" required></label>
+<label>Protein g<input id="p" type="number" inputmode="decimal" min="0" max="1000" step="any"></label>
+<label>Carbs g<input id="c" type="number" inputmode="decimal" min="0" max="1000" step="any"></label>
+<label>Fat g<input id="f" type="number" inputmode="decimal" min="0" max="1000" step="any"></label>
+<label>How many of that amount did you have?<input id="n" type="number" inputmode="decimal" min="0.1" max="50" step="any" value="1" required></label>
+<label>Meal<select id="meal"><option>Breakfast</option><option>Lunch</option><option>Dinner</option><option>Snacks</option></select></label>
+<button>Add to diary</button>
+</form>
+</section>
+<nav><button data-t="diary" class="on">Diary</button><button data-t="scanTab">Scan / Add</button></nav>
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.1.2/dist/iife/reader/index.js"></script>
 <script>
 const $=id=>document.getElementById(id),say=t=>$('msg').textContent=t;
 let stream=null,torch=false;
 function stop(){stream?.getTracks().forEach(t=>t.stop());stream=null;torch=false}
-// Ask the free Open Food Facts database about the barcode
-async function lookup(code){
-  say('Barcode '+code+'. Looking it up…');$('out').textContent='';
-  try{
-    const res=await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,serving_size,nutriments`);
-    const p=(await res.json()).product;
-    if(!p)return say('Barcode '+code+' is not in the database.');
-    const n=p.nutriments||{},per=n['energy-kcal_serving']!=null?'serving':'100g';
-    const v=k=>n[k+'_'+per]==null?'not listed':Math.round(n[k+'_'+per]);
-    say(`${p.product_name||'Unnamed product'} ${p.brands?'('+p.brands+')':''}`);
-    $('out').textContent=`Per ${per==='serving'?p.serving_size||'serving':'100 g'}: calories ${v('energy-kcal')}, protein ${v('proteins')} g, carbs ${v('carbohydrates')} g, fat ${v('fat')} g`;
-  }catch(e){say('Could not reach the database. Check your connection and try again.')}
+// Everything is saved in this phone's browser
+let data={goal:0,items:[],foods:{}},back=0,code=null;
+try{data=JSON.parse(localStorage.getItem('diary'))||data}catch(e){}
+function save(){try{localStorage.setItem('diary',JSON.stringify(data))}catch(e){alert('Could not save on this phone.')}}
+const M=['p','c','f'];
+const day=()=>{const d=new Date();d.setDate(d.getDate()-back);return d.toLocaleDateString('en-CA')};
+const el=(t,x)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;return e};
+
+// Draw the diary from the saved data
+function render(){
+  const list=data.items.filter(i=>i.day===day()),total=(l,k)=>Math.round(l.reduce((t,i)=>t+i[k],0));
+  const eaten=total(list,'cals');
+  $('date').textContent=back?day():'Today';$('next').disabled=!back;
+  $('left').textContent=data.goal?data.goal-eaten:eaten;
+  $('sum').textContent=data.goal?`calories left (goal ${data.goal}, eaten ${eaten})`:'calories eaten. Set a goal below.';
+  $('macros').textContent=`Protein ${total(list,'p')} g · Carbs ${total(list,'c')} g · Fat ${total(list,'f')} g`;
+  $('meals').replaceChildren(...['Breakfast','Lunch','Dinner','Snacks'].map(meal=>{
+    const mine=list.filter(i=>i.meal===meal),box=el('div'),head=el('div'),ul=el('ul');
+    box.className='card';head.className='row';head.append(el('b',meal),el('b',total(mine,'cals')));
+    ul.append(...mine.map(i=>{const li=el('li'),x=el('button','Remove');x.onclick=()=>{data.items=data.items.filter(y=>y!==i);save();render()};li.append(el('span',i.name),el('b',i.cals),x);return li}));
+    box.append(head,ul);return box;
+  }));
 }
+function form(food,per){
+  $('add').hidden=false;$('name').value=food.name||'';$('cals').value=food.cals??'';M.forEach(k=>$(k).value=food[k]??'');
+  $('n').value=1;$('per').textContent=per;$('add').scrollIntoView();
+}
+
+// Your own saved version first, then the free Open Food Facts database
+async function lookup(c){
+  code=c;$('add').hidden=true;
+  if(data.foods[c]){say('Found in your saved foods.');return form(data.foods[c],data.foods[c].per)}
+  say('Barcode '+c+'. Looking it up…');
+  try{
+    const res=await fetch(`https://world.openfoodfacts.org/api/v2/product/${c}.json?fields=product_name,brands,serving_size,nutriments`);
+    const x=(await res.json()).product;
+    if(!x){say('Not in the database. Copy the numbers from the label; I will remember them.');return form({},'Numbers below are for one serving.')}
+    const n=x.nutriments||{},per=n['energy-kcal_serving']!=null?'serving':'100g';
+    const v=k=>n[k+'_'+per]==null?null:Math.round(n[k+'_'+per]*10)/10;
+    say('Check these against the package.');
+    form({name:[x.product_name,x.brands&&'('+x.brands+')'].filter(Boolean).join(' ').slice(0,80),cals:v('energy-kcal'),p:v('proteins'),c:v('carbohydrates'),f:v('fat')},
+      'Numbers below are for '+(per==='serving'?'one serving ('+(x.serving_size||'see package')+').':'100 g.'));
+  }catch(e){say('Could not reach the database. Try again, or enter it by hand.')}
+}
+
 // Copy the middle of each camera picture and search it for a barcode
 const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
 async function scan(mine){
@@ -49,7 +106,7 @@ async function scan(mine){
   setTimeout(()=>scan(mine),150);
 }
 $('start').onclick=async()=>{
-  stop();$('out').textContent='';say('Place the barcode in the frame.');
+  stop();say('Place the barcode in the frame.');
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
     $('video').srcObject=stream;await $('video').play();scan(stream);
@@ -61,4 +118,21 @@ $('flash').onclick=async()=>{
   try{await track.applyConstraints({advanced:[{torch:torch=!torch}]})}catch(e){say('Flash is not available on this phone.')}
 };
 $('typed').onsubmit=e=>{e.preventDefault();stop();lookup($('num').value)};
+$('manual').onclick=()=>{stop();code=null;form({},'Numbers below are for one serving.')};
+$('add').onsubmit=e=>{
+  e.preventDefault();
+  const food={name:$('name').value.trim(),cals:+$('cals').value,per:$('per').textContent},n=+$('n').value;
+  M.forEach(k=>food[k]=+$(k).value);
+  if(code)data.foods[code]=food;
+  const item={name:food.name,meal:$('meal').value,day:day(),cals:Math.round(food.cals*n)};M.forEach(k=>item[k]=food[k]*n);
+  data.items.push(item);save();render();$('add').hidden=true;tab('diary');
+};
+function tab(id){
+  if(id!=='scanTab')stop();
+  document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('on',b.dataset.t===id);$(b.dataset.t).hidden=b.dataset.t!==id});scrollTo(0,0);
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
+$('prev').onclick=()=>{back++;render()};$('next').onclick=()=>{back--;render()};
+$('goalf').onsubmit=e=>{e.preventDefault();data.goal=+$('goal').value;save();render()};
+$('goal').value=data.goal||'';render();
 </script></body></html>
